@@ -9,7 +9,8 @@
  *  - Books are collections of storylines; a storyline references its book via bookId.
  *  - Chats are embedded inside their owning storyline (chats[] array).
  */
-import { getStore, saveStore } from './fileStore.js';
+import { getStore as loadLibrary, saveStore, countWriter, readArchive } from './fileStore.js';
+import { bareFilename, chatKey } from './chatIdentity.js';
 
 export const MODULE_NAME = 'storyManager';
 
@@ -88,7 +89,7 @@ function storylineHasParticipant(sl, ref) {
  *  ≤1-owner rule. A missing `ref` preserves the legacy file-name-only match.
  *  @param {{source?:string, avatar?:string, groupId?:string}} [ref] */
 function chatEntryMatches(entry, fileName, ref) {
-    if (entry.file_name !== fileName) return false;
+    if (bareFilename(entry.file_name) !== bareFilename(fileName)) return false;
     if (!ref) return true;
     const entrySource = entry.source || 'character';
     const refSource = ref.source || 'character';
@@ -206,6 +207,14 @@ export function migrateStoreShape(store) {
             changed = true;
         }
         for (const c of (sl.chats || [])) {
+            if ((c.source || 'character') === 'character' && !c.avatar && sl.character?.avatar) {
+                c.avatar = sl.character.avatar;
+                changed = true;
+            }
+            if (c.source === 'group' && !c.groupId && sl.primary?.groupId) {
+                c.groupId = sl.primary.groupId;
+                changed = true;
+            }
             if (!c.source) { c.source = 'character'; changed = true; }
             if (c.groupId === undefined) { c.groupId = ''; changed = true; }
         }
@@ -218,10 +227,18 @@ export function migrateStoreShape(store) {
  * Run migration once at extension init. Wired from index.js before any UI
  * opens. Persists only if the migration actually changed something.
  */
-export async function initStorage() {
-    const store = await getStore();
-    if (migrateStoreShape(store)) saveStore(store);
+let migratedStore = null;
+
+async function getStore() {
+    const store = await loadLibrary();
+    if (migratedStore !== store) {
+        if (migrateStoreShape(store)) saveStore(store);
+        migratedStore = store;
+    }
+    return store;
 }
+
+export const initStorage = getStore;
 
 // ============================================================
 // Books — CRUD
@@ -367,6 +384,56 @@ export async function assignStorylineToBook(storylineId, bookId) {
 // Chat ownership (≤1 storyline per chat)
 // ============================================================
 
+// Apply only changes made in this editor. Ownership is checked against the
+// current library before any mutation, including creating a new storyline.
+export async function saveStorylineDraft(id, metadata, { removed, added, edited, approvedOwners }) {
+    const store = await getStore();
+    const target = id ? store.storylines[id] : makeStoryline(metadata);
+    if (!target) throw new Error('This storyline no longer exists.');
+    const moves = new Map();
+    if (added.size) {
+        for (const sl of Object.values(store.storylines)) {
+            if (sl === target) continue;
+            for (const chat of sl.chats) {
+                const key = chatKey(chat, sl);
+                if (!added.has(key)) continue;
+                if (approvedOwners.get(key) !== sl.id) {
+                    throw new Error('Chat ownership changed. Reopen the editor to confirm the move.');
+                }
+                if (!moves.has(sl)) moves.set(sl, new Set());
+                moves.get(sl).add(key);
+            }
+        }
+    }
+    const modified = new Date().toISOString();
+    for (const [owner, keys] of moves) {
+        owner.chats = owner.chats.filter(chat => !keys.has(chatKey(chat, owner)));
+        owner.lastModified = modified;
+    }
+    if (removed.size || edited.size || added.size) {
+        const next = [];
+        const existing = new Set();
+        for (const chat of target.chats) {
+            const key = chatKey(chat, target);
+            if (removed.has(key)) continue;
+            next.push(edited.has(key) ? structuredClone(edited.get(key)) : chat);
+            existing.add(key);
+        }
+        for (const [key, chat] of added) {
+            if (!existing.has(key)) next.push(makeChatEntry(structuredClone(chat)));
+        }
+        target.chats = next;
+    }
+    Object.assign(target, structuredClone(metadata), { lastModified: modified });
+    if (!id) {
+        store.storylines[target.id] = target;
+        const book = store.books[target.bookId];
+        if (book && !book.storylineIds.includes(target.id)) book.storylineIds.push(target.id);
+    }
+    saveStore(store);
+    return target.id;
+}
+
 /**
  * Find which storyline (if any) currently owns a chat file.
  * Accepts an optional pre-fetched store to avoid redundant getStore() calls
@@ -379,7 +446,10 @@ export async function assignStorylineToBook(storylineId, bookId) {
  * @returns {{storyline: object, index: number} | null}
  */
 export async function getStorylineForChat(fileName, _store, ref) {
-    const store = _store || await getStore();
+    return findChatOwner(_store || await getStore(), fileName, ref);
+}
+
+function findChatOwner(store, fileName, ref) {
     for (const sl of Object.values(store.storylines)) {
         const index = sl.chats.findIndex(c => chatEntryMatches(c, fileName, ref));
         if (index !== -1) return { storyline: sl, index };
@@ -403,7 +473,7 @@ export async function assignChatToStoryline(fileName, storylineId, chatData = {}
     // composite ref so a same-named file from a different card/group isn't seen
     // as a conflict.
     const ref = refFromChatData(chatData);
-    const existing = await getStorylineForChat(fileName, store, ref);
+    const existing = findChatOwner(store, fileName, ref);
     if (existing && existing.storyline.id !== storylineId) {
         if (!move) {
             return {
@@ -450,7 +520,7 @@ export async function assignChatToStoryline(fileName, storylineId, chatData = {}
 export async function removeChatFromStoryline(fileName, _store, ref) {
     const store = _store || await getStore();
     // Re-find the index against the live store to avoid stale-index bugs.
-    const existing = await getStorylineForChat(fileName, store, ref);
+    const existing = findChatOwner(store, fileName, ref);
     if (!existing) return false;
     existing.storyline.chats.splice(existing.index, 1);
     existing.storyline.lastModified = new Date().toISOString();
@@ -501,39 +571,56 @@ export async function getStorylinesInBook(bookId) {
 // Word counts (cached, populated by wordCountCapture.js)
 // ============================================================
 
-/**
- * Canonical key for the wordCounts map: chat file name without the .jsonl
- * extension. Every read/write goes through this so a chat stored as
- * "foo.jsonl" and one stored as "foo" resolve to the same bucket.
- */
-export function normalizeChatKey(fileName) {
-    return String(fileName || '').replace(/\.jsonl$/i, '');
+let counts = null;
+let loadingCounts = null;
+
+async function getCounts() {
+    if (counts) return counts;
+    if (!loadingCounts) {
+        loadingCounts = readArchive('archive_storymanager_counts.json').then(data => {
+            counts = data ?? {};
+            return counts;
+        }).finally(() => { loadingCounts = null; });
+    }
+    return loadingCounts;
 }
 
-/**
- * Record (or update) the cached word count for a single chat.
- * Called from the cheap active-chat capture path — never bulk work.
- * No-ops on an empty file name. Persists via the debounced saveStore.
- */
-export async function recordChatWordCount(fileName, count) {
-    const key = normalizeChatKey(fileName);
-    if (!key) return;
-    const store = await getStore();
-    if (!store.wordCounts) store.wordCounts = {};
-    const n = Number(count) || 0;
-    // Skip a write if nothing actually changed (avoids needless saves).
-    if (store.wordCounts[key] === n) return;
-    store.wordCounts[key] = n;
-    saveStore(store);
+export async function recordChatWordCount(chat, total) {
+    const map = await getCounts();
+    const key = chatKey(chat);
+    if (map[key] === total) return;
+    map[key] = total;
+    countWriter.schedule(map);
 }
 
-/**
- * Get the whole file_name → count map (safe empty default).
- * The Display loads this once per open and reads from it synchronously.
- */
 export async function getWordCountMap() {
     const store = await getStore();
-    return store.wordCounts || {};
+    let fresh;
+    try {
+        fresh = await getCounts();
+    } catch (error) {
+        console.warn('[StoryManager] Word counts unavailable:', error);
+        fresh = {};
+    }
+    const legacy = store.wordCounts;
+    if (!legacy || !Object.keys(legacy).length) return fresh;
+    const owners = new Map();
+    function remember(name, key) {
+        if (Object.hasOwn(legacy, name)) {
+            owners.set(name, owners.has(name) && owners.get(name) !== key ? null : key);
+        }
+    }
+    for (const sl of Object.values(store.storylines)) {
+        for (const chat of sl.chats || []) remember(bareFilename(chat.file_name), chatKey(chat, sl));
+    }
+    for (const key of Object.keys(fresh)) {
+        try { remember(JSON.parse(key)[2], key); } catch { /* unknown key format */ }
+    }
+    const result = { ...fresh };
+    for (const [name, key] of owners) {
+        if (key && !Object.hasOwn(result, key)) result[key] = legacy[name];
+    }
+    return result;
 }
 
 /**
@@ -546,7 +633,7 @@ export function sumWordsForChats(chats, map) {
     if (!Array.isArray(chats) || !map) return 0;
     let total = 0;
     for (const c of chats) {
-        total += map[normalizeChatKey(c.file_name)] || 0;
+        total += map[chatKey(c)] || 0;
     }
     return total;
 }

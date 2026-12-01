@@ -21,9 +21,11 @@ import {
     getStorylinesForCharacter, getStorylinesForGroup, getStorylines,
     createStoryline, assignChatToStoryline,
 } from '../storage.js';
+import { bareFilename } from '../chatIdentity.js';
+import { flushStore } from '../fileStore.js';
 import { openModal } from '../modal/index.js';
 import { openDisplay } from '../display/index.js';
-import { escapeHtml, escapeAttr, logWarn } from '../display/util.js';
+import { escapeHtml, escapeAttr, logWarn, runLibraryAction } from '../display/util.js';
 
 /** Respect the entryPoint setting when expanding from sidebar. */
 function openEntryPoint(tab) {
@@ -160,6 +162,16 @@ function updatePinUI() {
 // ============================================================
 
 async function renderContents() {
+    try {
+        await renderActiveChat();
+    } catch (error) {
+        const body = document.getElementById('sm-sb-body');
+        if (body) body.textContent = 'Library could not be loaded. Reopen the sidebar to retry.';
+        logWarn('Sidebar load failed:', error);
+    }
+}
+
+async function renderActiveChat() {
     const body = document.getElementById('sm-sb-body');
     if (!body) return;
 
@@ -186,9 +198,13 @@ async function renderContents() {
     ]);
 
     // Which chats are already owned (by any storyline of this card), for badges.
-    const ownerByFile = {};
+    const ownerByFile = new Map();
     for (const sl of storylines) {
-        for (const c of (sl.chats || [])) ownerByFile[c.file_name] = sl;
+        for (const chat of sl.chats || []) {
+            if (chat.source !== 'group' && (chat.avatar || sl.character?.avatar) === character.avatar) {
+                ownerByFile.set(bareFilename(chat.file_name), sl);
+            }
+        }
     }
 
     body.innerHTML = `
@@ -202,7 +218,7 @@ async function renderContents() {
         <div class="sm-sb-section">
             <div class="sm-field-label">Chats <span class="sm-sb-count">${chatFiles.length}</span></div>
             <div class="sm-sb-chatlist" id="sm-sb-chatlist">
-                ${chatFiles.length ? chatFiles.map(cf => chatRowHtml(cf, ownerByFile[cf.file_name])).join('')
+                ${chatFiles.length ? chatFiles.map(cf => chatRowHtml(cf, ownerByFile.get(bareFilename(cf.file_name)))).join('')
                     : `<div class="sm-empty">No chats for this card.</div>`}
             </div>
         </div>
@@ -284,8 +300,11 @@ function wireBody(body, character, chatFiles) {
         const target = body.querySelector('#sm-sb-target')?.value;
         if (!target) { alert('Pick a storyline (or create a new one).'); return; }
 
-        await assignSelection(files, target, character, chatFiles);
-        renderContents();
+        await runLibraryAction(body, async () => {
+            await assignSelection(files, target, character);
+            await flushStore();
+            await renderContents();
+        });
     });
 }
 
@@ -294,7 +313,7 @@ function wireBody(body, character, chatFiles) {
  * Uses move=true since the sidebar is the quick surface — the link badge already
  * signals prior ownership, and the global warnOnChatMove setting gates the prompt.
  */
-async function assignSelection(files, target, character, chatFiles) {
+async function assignSelection(files, target, character) {
     let storylineId = target;
 
     if (target === '__new__') {
@@ -310,7 +329,6 @@ async function assignSelection(files, target, character, chatFiles) {
 
     const warn = getSetting('warnOnChatMove') !== false;
     for (const fn of files) {
-        const meta = chatFiles.find(c => c.file_name === fn) || {};
         // First attempt without move to surface a conflict descriptor.
         let res = await assignChatToStoryline(fn, storylineId, {
             character: character.name, avatar: character.avatar,
@@ -352,11 +370,11 @@ async function renderGroupContents(body, group) {
 
     // Which of this group's chats already belong to a storyline (group-source,
     // same group), for the owned badges.
-    const ownerByFile = {};
+    const ownerByFile = new Map();
     for (const sl of allStorylines) {
         for (const c of (sl.chats || [])) {
             if ((c.source || 'character') === 'group' && c.groupId === group.groupId) {
-                ownerByFile[c.file_name] = sl;
+                ownerByFile.set(bareFilename(c.file_name), sl);
             }
         }
     }
@@ -372,7 +390,7 @@ async function renderGroupContents(body, group) {
         <div class="sm-sb-section">
             <div class="sm-field-label">Chats <span class="sm-sb-count">${chatFiles.length}</span></div>
             <div class="sm-sb-chatlist" id="sm-sb-chatlist">
-                ${chatFiles.length ? chatFiles.map(cf => chatRowHtml(cf, ownerByFile[cf.file_name])).join('')
+                ${chatFiles.length ? chatFiles.map(cf => chatRowHtml(cf, ownerByFile.get(bareFilename(cf.file_name)))).join('')
                     : `<div class="sm-empty">No chats for this group.</div>`}
             </div>
         </div>
@@ -433,8 +451,11 @@ function wireGroupBody(body, group) {
         if (!files.length) return;
         const target = body.querySelector('#sm-sb-target')?.value;
         if (!target) { alert('Pick a storyline (or create a new one).'); return; }
-        await assignGroupSelection(files, target, group);
-        renderContents();
+        await runLibraryAction(body, async () => {
+            await assignGroupSelection(files, target, group);
+            await flushStore();
+            await renderContents();
+        });
     });
 }
 

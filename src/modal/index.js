@@ -60,7 +60,7 @@ export function openModal(tab = null) {
 }
 
 export function closeModal() {
-    if (!isOpen) return;
+    if (!isOpen || document.getElementById(MODAL_ID)?.inert) return;
     document.getElementById(OVERLAY_ID)?.classList.remove('sm-visible');
     document.getElementById(MODAL_ID)?.classList.remove('sm-visible');
     isOpen = false;
@@ -143,7 +143,7 @@ function renderSidebar() {
 // Content dispatch
 // ============================================================
 
-function renderContent() {
+async function renderContent() {
     renderSidebar();
     const content = document.getElementById('sm-content');
     if (!content) return;
@@ -166,7 +166,7 @@ function renderContent() {
 
     try {
         // Tabs receive a small ctx so they can request a re-render or tab switch.
-        render(content, {
+        await render(content, {
             rerender: renderContent,
             switchTab: (id) => { activeTab = id; renderContent(); },
             close: closeModal,
@@ -177,7 +177,7 @@ function renderContent() {
             <div class="sm-empty-state">
                 <i class="fa-solid fa-triangle-exclamation"></i>
                 <p>Something went wrong rendering ${tab.label}.</p>
-                <span class="sm-empty-hint">${e.message}</span>
+                <span class="sm-empty-hint">Reopen this tab to retry.</span>
             </div>`;
     }
 }

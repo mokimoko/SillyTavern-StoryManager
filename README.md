@@ -36,6 +36,8 @@ Both books and storylines carry a **title**, a **description**, **cover art**, a
 
 **Timespans** — Books can carry a timespan (auto-derived from their chats, or a custom label) for when you want a sense of chronology across a series.
 
+**Image uploads** — Covers, hero images, and chat gallery uploads are saved in `user/images/_storymanager`. Names use the book, storyline, or chat title and image purpose, such as `storyline_my-story_cover_<unique-suffix>.png`, with `_thumb` appended for thumbnails. Existing images keep their saved paths.
+
 ## Ebook Studio
 
 Each storyline can have one optional ebook edition built from the roleplay you already wrote. Use the book button beside a storyline in Management to open the full-screen studio.

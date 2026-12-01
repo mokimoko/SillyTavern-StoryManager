@@ -475,6 +475,9 @@
     border: 1px solid var(--sm-border-soft);
     transition: background 0.15s, border-color 0.15s;
 }
+.sm-card-clickable {
+    cursor: pointer;
+}
 .sm-card:hover {
     background: var(--sm-fill-hover);
     border-color: var(--sm-accent-bg);

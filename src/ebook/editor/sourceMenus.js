@@ -1,6 +1,7 @@
 /** Chat import, XML cleanup, and storyline image menus for the editor. */
 
-import { getChatMessages } from '../../stContext.js';
+import { bareFilename, chatKey, chatDisplayName, uniqueChatKeys } from '../../chatIdentity.js';
+import { readChatMessages } from '../../stContext.js';
 import { escapeAttr, escapeHtml, logError } from '../../display/util.js';
 import { hashText, makeImageAsset } from '../model.js';
 import { findXmlTags, imageMarker, removeXmlMarkup } from '../markdown.js';
@@ -20,18 +21,21 @@ export function positionEditorPopover(popover, anchor) {
 export function openChatImporter(host, anchor, textarea, options, applyText) {
     closeEditorMenus();
     const chats = [...(options.storyline.chats || [])].sort((a, b) => (a.chronoOrder || 0) - (b.chronoOrder || 0));
-    const imported = new Map((options.document.sources || []).map(source => [source.fileName, source]));
+    const legacyKeys = uniqueChatKeys(chats, options.storyline);
+    const keyFor = chat => chatKey(chat, options.storyline);
+    const sourceKey = source => source.chatKey || legacyKeys.get(bareFilename(source.fileName));
+    const imported = new Set(options.document.sources.map(sourceKey).filter(Boolean));
     const popover = document.createElement('div');
     popover.className = 'sm-eb-popover sm-eb-import-popover';
     popover.innerHTML = `
         <div class="sm-eb-popover-head"><div><strong>Add chats to Raws</strong><small>Imported in storyline order</small></div><button type="button" data-close>×</button></div>
         <div class="sm-eb-import-list">
             ${chats.length ? chats.map((chat, index) => `
-                <label class="sm-eb-import-row${imported.has(chat.file_name) ? ' sm-eb-imported' : ''}">
-                    <input type="checkbox" value="${escapeAttr(chat.file_name)}" ${imported.has(chat.file_name) ? '' : 'checked'}>
+                <label class="sm-eb-import-row${imported.has(keyFor(chat)) ? ' sm-eb-imported' : ''}">
+                    <input type="checkbox" value="${escapeAttr(keyFor(chat))}" ${imported.has(keyFor(chat)) ? '' : 'checked'}>
                     <span class="sm-eb-import-order">${String(index + 1).padStart(2, '0')}</span>
-                    <span><strong>${escapeHtml(String(chat.file_name || '').replace(/\.jsonl$/i, ''))}</strong><small>${imported.has(chat.file_name) ? 'Already imported · select to reimport' : 'Ready to import'}</small></span>
-                    ${imported.has(chat.file_name) ? '<i class="fa-solid fa-check"></i>' : ''}
+                    <span><strong>${escapeHtml(chatDisplayName(chat, legacyKeys))}</strong><small>${imported.has(keyFor(chat)) ? 'Already imported · select to reimport' : 'Ready to import'}</small></span>
+                    ${imported.has(keyFor(chat)) ? '<i class="fa-solid fa-check"></i>' : ''}
                 </label>`).join('') : '<div class="sm-eb-popover-empty">This storyline has no chats.</div>'}
         </div>
         <div class="sm-eb-import-options">
@@ -43,12 +47,12 @@ export function openChatImporter(host, anchor, textarea, options, applyText) {
     positionEditorPopover(popover, anchor);
     popover.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => popover.remove()));
     popover.querySelector('[data-import]')?.addEventListener('click', async event => {
-        const selectedNames = new Set([...popover.querySelectorAll('.sm-eb-import-row input:checked')].map(input => input.value));
-        if (!selectedNames.size) {
+        const selectedKeys = new Set([...popover.querySelectorAll('.sm-eb-import-row input:checked')].map(input => input.value));
+        if (!selectedKeys.size) {
             notify('Choose at least one chat.', 'info');
             return;
         }
-        const reimports = [...selectedNames].filter(name => imported.has(name));
+        const reimports = [...selectedKeys].filter(name => imported.has(name));
         if (reimports.length) {
             const choice = await showChoiceDialog({
                 title: 'Reimport selected chats?',
@@ -68,8 +72,8 @@ export function openChatImporter(host, anchor, textarea, options, applyText) {
         const appendedParts = [];
         const sourceUpdates = [];
         try {
-            for (const chat of chats.filter(item => selectedNames.has(item.file_name))) {
-                const messages = await getChatMessages(chat.avatar || options.storyline.character?.avatar, chat.file_name);
+            for (const chat of chats.filter(item => selectedKeys.has(keyFor(item)))) {
+                const messages = await readChatMessages(chat, options.storyline);
                 if (!messages.length) continue;
                 const importedMessages = filterImportableMessages(messages, includeSystemMessages);
                 const speakers = [...new Set(importedMessages.map(message => String(message.name || '').trim()).filter(Boolean))];
@@ -78,6 +82,7 @@ export function openChatImporter(host, anchor, textarea, options, applyText) {
                 appendedParts.push(content);
                 sourceUpdates.push({
                     fileName: chat.file_name,
+                    chatKey: keyFor(chat),
                     importedAt: Date.now(),
                     hash: hashText(content),
                     messageCount: importedMessages.length,
@@ -92,7 +97,7 @@ export function openChatImporter(host, anchor, textarea, options, applyText) {
             }
             const nextSources = [...options.document.sources];
             for (const source of sourceUpdates) {
-                const existingIndex = nextSources.findIndex(item => item.fileName === source.fileName);
+                const existingIndex = nextSources.findIndex(item => sourceKey(item) === source.chatKey);
                 if (existingIndex >= 0) nextSources[existingIndex] = source;
                 else nextSources.push(source);
             }

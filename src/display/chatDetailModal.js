@@ -45,7 +45,7 @@ export async function mergeQuotes(chat) {
     let summarizerQuotes = [];
 
     try {
-        summarizerQuotes = await getQuotesForChat(chat.file_name);
+        summarizerQuotes = await getQuotesForChat(chat);
     } catch (e) {
         logWarn('Failed to fetch summarizer quotes:', e);
     }
@@ -234,7 +234,7 @@ export async function openChatDetail(chat, { onOpenChat } = {}) {
     let quotes = [];
     try {
         [summary, quotes] = await Promise.all([
-            getComprehensiveSummary(chat.file_name),
+            getComprehensiveSummary(chat),
             mergeQuotes(chat),
         ]);
     } catch (e) {

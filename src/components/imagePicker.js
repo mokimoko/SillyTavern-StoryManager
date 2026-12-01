@@ -2,9 +2,8 @@
  * components/imagePicker.js — cover / hero image picker for StoryManager
  *
  * Two sources (locked decision): upload a file, or paste an existing path/URL.
- * Uploads go through ST's /api/images/upload into a dedicated `storymanager`
- * sub-folder of user/images, preserving the original filename (lightly sanitised)
- * with a short timestamp suffix so the folder stays browsable and collision-free.
+ * Uploads go through ST's /api/images/upload into `user/images/_storymanager`,
+ * named by their book/storyline/chat title and image role, with a unique suffix.
  * On upload we also generate a small JPEG thumbnail client-side and store it
  * alongside, so grids and cards can load the thumbnail instead of the full image.
  *
@@ -13,14 +12,15 @@
  *   - thumb : served path of the generated thumbnail, or null (pasted URLs and
  *             already-small images have none → callers fall back to `url`)
  *
- * Export: renderImagePicker(container, current, onChange)
+ * Export: renderImagePicker(container, current, onChange, getUploadContext)
  *   - `current` accepts either a { url, thumb } object or a legacy plain string.
  *   - onChange({ url, thumb }) fires on upload, path-paste commit, or clear.
+ *   - getUploadContext() supplies { type, title, role } when the upload begins.
  */
 import { getRequestHeaders } from '../../../../../../script.js';
 import { escapeAttr, logWarn, logError } from '../display/util.js';
 
-const UPLOAD_FOLDER = 'storymanager';
+const UPLOAD_FOLDER = '_storymanager';
 const THUMB_MAX = 640;       // longest edge (px) for generated thumbnails
 const THUMB_QUALITY = 0.9;   // JPEG quality for thumbnails
 const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20 MB — guard against accidental raw drops
@@ -63,19 +63,16 @@ async function postImage(base64, format, filename) {
     return (await response.json()).path;
 }
 
-/**
- * Derive a readable, browsable filename from the uploaded file: keep the original
- * name (so ChatGPT-style exports stay recognizable in the folder), lightly sanitise
- * it, and cap the length. A short base36 timestamp suffix (added by the caller) keeps
- * names unique without clobbering same-named uploads.
- */
-function safeBaseName(file) {
-    const raw = (file.name || 'image').replace(/\.[^.]+$/, '');
-    const cleaned = raw.trim()
-        .replace(/[^\w.-]+/g, '_')   // spaces / punctuation → underscore
-        .replace(/_+/g, '_')
-        .replace(/^[._-]+|[._-]+$/g, '');
-    return (cleaned || 'image').slice(0, 60);
+/** Title-based names stay readable; the suffix separates replacements and batches. */
+function imageBaseName({ type, title, role }) {
+    const scope = ['book', 'storyline', 'chat'].includes(type) ? type : 'image';
+    const purpose = ['cover', 'hero', 'gallery'].includes(role) ? role : 'image';
+    const slug = String(title || '').normalize('NFKD')
+        .replace(/\p{M}/gu, '').toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, '-')
+        .slice(0, 60).replace(/^-+|-+$/g, '') || 'untitled';
+    const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    return `${scope}_${slug}_${purpose}_${suffix}`;
 }
 
 /**
@@ -150,13 +147,13 @@ function makeThumbnailBlob(file) {
  * Exported so other surfaces (e.g. the chat-gallery uploader in storylineTab)
  * reuse the same stepped-downscale + thumbnail pipeline instead of duplicating it.
  */
-export async function uploadImage(file) {
+export async function uploadImage(file, context = {}) {
     if (file.size > MAX_FILE_SIZE) {
         const sizeMB = (file.size / 1024 / 1024).toFixed(1);
         throw new Error(`File too large (${sizeMB} MB). Maximum is ${MAX_FILE_SIZE / 1024 / 1024} MB.`);
     }
     const format = (file.type.split('/')[1] || 'png').toLowerCase();
-    const base = `${safeBaseName(file)}_${Date.now().toString(36)}`;
+    const base = imageBaseName(context);
 
     const url = await postImage(await blobToBase64(file), format, base);
 
@@ -175,7 +172,7 @@ export async function uploadImage(file) {
 // Render
 // ============================================================
 
-export function renderImagePicker(container, current, onChange) {
+export function renderImagePicker(container, current, onChange, getUploadContext = () => ({})) {
     const value = normalize(current);
     const url = value.url;
 
@@ -206,14 +203,14 @@ export function renderImagePicker(container, current, onChange) {
         </div>
     `;
 
-    wire(container, onChange);
+    wire(container, onChange, getUploadContext);
 }
 
 // ============================================================
 // Wiring
 // ============================================================
 
-function wire(container, onChange) {
+function wire(container, onChange, getUploadContext) {
     const status = container.querySelector('.sm-image-status');
     const fileInput = container.querySelector('.sm-image-file');
     const pathInput = container.querySelector('.sm-image-path-input');
@@ -230,7 +227,7 @@ function wire(container, onChange) {
     const commit = (next) => {
         onChange?.(next);
         // Re-render to refresh the preview/clear button against the new value.
-        renderImagePicker(container, next, onChange);
+        renderImagePicker(container, next, onChange, getUploadContext);
     };
 
     // Upload flow (full image + best-effort thumbnail).
@@ -239,7 +236,7 @@ function wire(container, onChange) {
         if (!file) return;
         setStatus('Uploading…');
         try {
-            commit(await uploadImage(file));
+            commit(await uploadImage(file, getUploadContext()));
         } catch (e) {
             logError('image upload failed:', e);
             setStatus(e.message || 'Upload failed', true);

@@ -17,7 +17,7 @@
  */
 import {
     getBooks, getStorylines, getStorylinesInBook,
-    getWordCountMap, sumWordsForChats, sumWordsForBook,
+    getWordCountMap, sumWordsForBook,
 } from '../storage.js';
 import { openChatEntry, getSTTags } from '../stContext.js';
 import { getSummaryPresenceForChats } from '../summarizerBridge.js';
@@ -41,7 +41,7 @@ let detailEl = null;           // shared cursor-tracked chat detail panel
 let books = [];                // array of book objects
 let booksOrdered = [];         // books in a stable display order
 let storylinesMap = {};        // id → storyline (for book-wide word totals)
-let wordCounts = {};           // file_name → cached word count (no live fetch)
+let wordCounts = {};           // chat identity → cached word count (no live fetch)
 
 // ============================================================
 // Open / Close
@@ -56,7 +56,14 @@ export async function openDisplay(options = {}) {
         document.getElementById(DISPLAY_ID)?.classList.add('sm-visible');
     });
 
-    await refreshData();
+    try {
+        await refreshData();
+    } catch (error) {
+        const main = document.getElementById('sm-display-main');
+        if (main) main.textContent = 'Library could not be loaded. Reopen Story Manager to retry.';
+        logError('Library load failed:', error);
+        return;
+    }
     if (Object.prototype.hasOwnProperty.call(options || {}, 'bookId')) {
         const requestedBookId = options.bookId || null;
         activeBookId = requestedBookId && booksOrdered.some(book => book.id === requestedBookId)
@@ -323,18 +330,20 @@ async function showPage(storylineId, gridStorylines) {
     main.innerHTML = `<div class="sm-page" id="sm-display-page"></div>`;
     const pageHost = main.querySelector('#sm-display-page');
 
-    // Resolve summary-presence for every chat in one cached archive read, so
+    const chats = (storyline.chats || []).map(chat => (
+        chat.source === 'group' ? chat : { ...chat, avatar: chat.avatar || storyline.character?.avatar }
+    ));
+    // Resolve summary-presence for every chat in one cached index read, so
     // the page can dot + gate the popup on summary/quotes/images synchronously.
     let summaryPresence = {};
     try {
-        const filenames = (storyline.chats || []).map(c => c.file_name).filter(Boolean);
-        summaryPresence = await getSummaryPresenceForChats(filenames);
+        summaryPresence = await getSummaryPresenceForChats(chats);
     } catch (e) {
         logError('Failed to resolve summary presence:', e);
     }
 
     renderStorylinePage(pageHost, {
-        storyline,
+        storyline: { ...storyline, chats },
         wordCounts,
         summaryPresence,
         onBack: () => showGrid(),
@@ -346,10 +355,11 @@ async function showPage(storylineId, gridStorylines) {
                 const entry = (chat.source === 'group')
                     ? chat
                     : { ...chat, avatar: chat.avatar || storyline.character?.avatar };
-                await openChatEntry(entry);
-                closeDisplay();
+                if (await openChatEntry(entry)) closeDisplay();
+                else globalThis.toastr?.warning('The chat or its owner is unavailable.', 'Story Manager');
             } catch (e) {
                 logError('Failed to open chat:', e);
+                globalThis.toastr?.error('Could not open the selected chat.', 'Story Manager');
             }
         },
         onReadEbook: storyline.ebook?.file ? async () => {

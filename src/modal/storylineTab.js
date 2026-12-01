@@ -15,13 +15,14 @@
  * Export: render(container, ctx)  // ctx = { rerender, switchTab, close }
  */
 import {
-    getStorylines, getStoryline, createStoryline, updateStoryline, deleteStoryline,
-    assignChatToStoryline, removeChatFromStoryline,
+    getStorylines, getStoryline, saveStorylineDraft, deleteStoryline,
 } from '../storage.js';
 import {
     getAllCharacters, getAllPersonas, getChatsForCharacter,
     getAllGroups, getChatsForGroup,
 } from '../stContext.js';
+import { chatKey, chatDisplayName, uniqueChatKeys } from '../chatIdentity.js';
+import { flushStore } from '../fileStore.js';
 import { extension_settings } from '../../../../../extensions.js';
 import { renderTagPicker } from '../components/tagPicker.js';
 import { renderImagePicker, uploadImage } from '../components/imagePicker.js';
@@ -29,15 +30,16 @@ import { renderChronology } from '../components/chronology.js';
 import { isSummarizerAvailable, getQuotesForChat } from '../summarizerBridge.js';
 import { getSetting } from '../settings.js';
 import {
-    generateStorylineDescription, canGenerateStoryline,
+    generateStorylineDescription,
     generateChatBlurb,
 } from '../descriptionGen.js';
-import { escapeHtml, escapeAttr, logError } from '../display/util.js';
+import { escapeHtml, escapeAttr, logError, runLibraryAction } from '../display/util.js';
 
 // View state is module-local: which storyline is open for editing (null = list).
 let editingId = null;
 // A working draft while editing, so unsaved edits don't mutate the store until Save.
 let draft = null;
+const editedChats = new WeakSet();
 
 // ============================================================
 // Dynamic Audio Redux bridge (optional cross-extension)
@@ -163,6 +165,14 @@ async function renderListView(container, ctx) {
 function wireCardActions(container, ctx) {
     container.querySelectorAll('.sm-card[data-id]').forEach(card => {
         const id = card.dataset.id;
+        const openEdit = () => {
+            editingId = id;
+            draft = null;
+            render(container, ctx);
+        };
+        card.addEventListener('click', (event) => {
+            if (!event.target.closest('button')) openEdit();
+        });
         card.querySelector('.sm-card-ebook')?.addEventListener('click', async (event) => {
             event.stopPropagation();
             try {
@@ -173,18 +183,17 @@ function wireCardActions(container, ctx) {
                 logError('Failed to open ebook editor:', error);
             }
         });
-        card.querySelector('.sm-card-edit')?.addEventListener('click', () => {
-            editingId = id;
-            draft = null;
-            render(container, ctx);
-        });
+        card.querySelector('.sm-card-edit')?.addEventListener('click', openEdit);
         card.querySelector('.sm-card-delete')?.addEventListener('click', async (e) => {
             e.stopPropagation();
             const sl = await getStoryline(id);
             const ebookWarning = sl?.ebook?.file ? ' Its ebook will also be permanently deleted.' : '';
             if (confirm(`Delete storyline "${sl?.title || id}"? Chats become unowned.${ebookWarning} This can't be undone.`)) {
-                await deleteStoryline(id);
-                render(container, ctx);
+                await runLibraryAction(container.closest('.sm-modal'), async () => {
+                    if (!await deleteStoryline(id)) throw new Error('Could not delete the storyline.');
+                    await flushStore();
+                    await render(container, ctx);
+                });
             }
         });
     });
@@ -197,7 +206,7 @@ function slCardHtml(sl) {
         ? `<img src="${escapeAttr(thumb)}" alt="" class="sm-card-thumb" loading="lazy" />`
         : `<div class="sm-card-thumb sm-card-thumb-empty"><i class="fa-solid fa-book"></i></div>`;
     return `
-        <div class="sm-card" data-id="${escapeAttr(sl.id)}">
+        <div class="sm-card sm-card-clickable" data-id="${escapeAttr(sl.id)}">
             ${cover}
             <div class="sm-card-body">
                 <div class="sm-card-title">${escapeHtml(sl.title)}</div>
@@ -285,6 +294,7 @@ function startNewDraft() {
         chats: [],
         bookId: null,
         darPlaylist: null,
+        originalKeys: new Set(), approvedOwners: new Map(),
         _allChars: chars,
         _allGroups: getAllGroups(),
     };
@@ -320,6 +330,7 @@ async function loadDraft(id) {
         })),
         bookId: sl.bookId || null,
         darPlaylist: sl.darPlaylist || null,
+        originalKeys: new Set(sl.chats.map(chat => chatKey(chat, sl))), approvedOwners: new Map(),
         _allChars: getAllCharacters(),
         _allGroups: getAllGroups(),
     };
@@ -639,6 +650,7 @@ function mountCover(container) {
         host,
         { url: draft.coverImage, thumb: draft.coverThumb },
         (v) => { draft.coverImage = v.url; draft.coverThumb = v.thumb; },
+        () => ({ type: 'storyline', title: draft.title, role: 'cover' }),
     );
 }
 
@@ -648,6 +660,7 @@ function mountHero(container) {
         host,
         { url: draft.heroImage, thumb: draft.heroThumb },
         (v) => { draft.heroImage = v.url; draft.heroThumb = v.thumb; },
+        () => ({ type: 'storyline', title: draft.title, role: 'hero' }),
     );
 }
 
@@ -701,27 +714,23 @@ function renderChronoSection(container) {
     renderChronology(
         host,
         draft.chats,
-        (orderedFileNames) => {
-            // Rewrite chronoOrder to match the new visual order, then re-render.
-            orderedFileNames.forEach((fn, i) => {
-                const chat = draft.chats.find(c => c.file_name === fn);
-                if (chat) chat.chronoOrder = i;
+        ordered => {
+            ordered.forEach((chat, i) => {
+                if (chat.chronoOrder !== i) editedChats.add(chat);
+                chat.chronoOrder = i;
             });
             renderChronoSection(container);
         },
-        (fileName, label) => {
-            const chat = draft.chats.find(c => c.file_name === fileName);
-            if (chat) chat.chronoLabel = label || null;
+        (chat, label) => {
+            editedChats.add(chat);
+            chat.chronoLabel = label || null;
         },
         {
-            onBlurbChange: (fileName, blurb) => {
-                const chat = draft.chats.find(c => c.file_name === fileName);
-                if (chat) chat.blurb = blurb;
+            onBlurbChange: (chat, blurb) => {
+                editedChats.add(chat);
+                chat.blurb = blurb;
             },
-            onBlurbGenerate: async (fileName, statusEl, inputEl, btn) => {
-                const chat = draft.chats.find(c => c.file_name === fileName);
-                if (!chat) return;
-
+            onBlurbGenerate: async (chat, statusEl, inputEl, btn) => {
                 const setStatus = (msg, kind = '') => {
                     if (!statusEl) return;
                     statusEl.textContent = msg || '';
@@ -735,6 +744,7 @@ function renderChronoSection(container) {
                     const result = await generateChatBlurb(draft, chat);
                     if (result.ok) {
                         if (inputEl) inputEl.value = result.text;
+                        editedChats.add(chat);
                         chat.blurb = result.text;
                         setStatus('Generated — review and edit as needed.', 'ok');
                     } else {
@@ -766,6 +776,7 @@ function renderChatDetailsSection(container) {
 
     const sorted = [...draft.chats].sort((a, b) => (a.chronoOrder || 0) - (b.chronoOrder || 0));
 
+    const keys = uniqueChatKeys(sorted);
     host.innerHTML = sorted.map(c => {
         const imgCount = (c.images || []).length;
         const quoteCount = (c.quotes || []).filter(q => q.source === 'manual').length;
@@ -773,10 +784,10 @@ function renderChatDetailsSection(container) {
             ? `<span class="sm-cd-badge">${imgCount ? `${imgCount} img` : ''}${imgCount && quoteCount ? ', ' : ''}${quoteCount ? `${quoteCount} quote${quoteCount > 1 ? 's' : ''}` : ''}</span>`
             : '';
         return `
-            <div class="sm-cd-row" data-file="${escapeAttr(c.file_name)}">
+            <div class="sm-cd-row" data-key="${escapeAttr(chatKey(c))}">
                 <div class="sm-cd-header">
                     <i class="fa-solid fa-chevron-right sm-cd-arrow"></i>
-                    <span class="sm-cd-chat-name">${escapeHtml(prettyName(c.file_name))}</span>
+                    <span class="sm-cd-chat-name">${escapeHtml(chatDisplayName(c, keys))}</span>
                     ${badge}
                 </div>
                 <div class="sm-cd-body" hidden></div>
@@ -784,9 +795,8 @@ function renderChatDetailsSection(container) {
     }).join('');
 
     // Wire each row's toggle.
-    host.querySelectorAll('.sm-cd-row').forEach(row => {
-        const fn = row.dataset.file;
-        const chat = draft.chats.find(c => c.file_name === fn);
+    host.querySelectorAll('.sm-cd-row').forEach((row, index) => {
+        const chat = sorted[index];
         if (!chat) return;
 
         const header = row.querySelector('.sm-cd-header');
@@ -814,7 +824,7 @@ function renderChatDetailsSection(container) {
  */
 function updateChatRowBadge(container, chat) {
     const host = container.querySelector('#sm-sl-chat-details');
-    const row = host?.querySelector(`.sm-cd-row[data-file="${cssAttrEscape(chat.file_name)}"]`);
+    const row = host?.querySelector(`.sm-cd-row[data-key="${CSS.escape(chatKey(chat))}"]`);
     if (!row) return;
 
     const header = row.querySelector('.sm-cd-header');
@@ -835,11 +845,6 @@ function updateChatRowBadge(container, chat) {
         header.appendChild(badge);
     }
     badge.textContent = text;
-}
-
-/** Escape a string for use inside a CSS attribute selector [x="..."]. */
-function cssAttrEscape(s) {
-    return String(s ?? '').replace(/["\\]/g, '\\$&');
 }
 
 /**
@@ -885,7 +890,8 @@ function renderChatDetailBody(body, chat, container) {
         if (!files?.length) return;
         for (const file of files) {
             try {
-                const result = await uploadChatImage(file);
+                const result = await uploadChatImage(file, chat);
+                editedChats.add(chat);
                 chat.images.push(result);
             } catch (e) {
                 logError('chat image upload failed:', e);
@@ -897,6 +903,7 @@ function renderChatDetailBody(body, chat, container) {
 
     // Wire add-quote.
     body.querySelector('.sm-cd-add-quote-btn')?.addEventListener('click', () => {
+        editedChats.add(chat);
         chat.quotes.push({ text: '', speaker: '', context: '', source: 'manual' });
         renderQuotesList(body.querySelector('.sm-cd-quotes-list'), chat, container);
     });
@@ -912,7 +919,8 @@ function renderChatDetailBody(body, chat, container) {
                 alert('SimpleSummarizer archive not found. Is SimpleSummarizer installed with comprehensive summaries generated?');
                 return;
             }
-            const pulled = await getQuotesForChat(chat.file_name);
+            const pulled = await getQuotesForChat(chat.source === 'group'
+                ? chat : { ...chat, avatar: chat.avatar || draft.character?.avatar });
             if (!pulled.length) {
                 alert('No quotes found in the comprehensive summary for this chat.');
                 return;
@@ -922,6 +930,7 @@ function renderChatDetailBody(body, chat, container) {
             let added = 0;
             for (const q of pulled) {
                 if (!existingTexts.has(q.text.trim().toLowerCase())) {
+                    editedChats.add(chat);
                     chat.quotes.push({ ...q, source: 'manual' });
                     existingTexts.add(q.text.trim().toLowerCase());
                     added++;
@@ -980,11 +989,13 @@ function renderImagesList(host, chat, container) {
     host.querySelectorAll('.sm-cd-image-item').forEach(el => {
         const idx = parseInt(el.dataset.idx, 10);
         el.querySelector('.sm-cd-remove')?.addEventListener('click', () => {
+            editedChats.add(chat);
             chat.images.splice(idx, 1);
             renderImagesList(host, chat, container);
             updateChatRowBadge(container, chat);
         });
         el.querySelector('.sm-cd-image-caption')?.addEventListener('input', (e) => {
+            editedChats.add(chat);
             chat.images[idx].caption = e.target.value;
         });
         el.querySelector('.sm-cd-star')?.addEventListener('click', () => {
@@ -993,6 +1004,7 @@ function renderImagesList(host, chat, container) {
             // star is a harmless no-op re-affirm. There's always a deliberate
             // cover once chosen; unstarred state only exists before the first pick.
             chat.images.forEach(im => { delete im.isCover; });
+            editedChats.add(chat);
             chat.images[idx].isCover = true;
             renderImagesList(host, chat, container);
             // Cover choice doesn't change the badge counts and the modal row has
@@ -1041,6 +1053,7 @@ function wireImageReorder(host, chat, container) {
             el.classList.remove('sm-cd-image-over');
             const targetIdx = parseInt(el.dataset.idx, 10);
             if (dragIdx == null || dragIdx === targetIdx) return;
+            editedChats.add(chat);
             chat.images.splice(targetIdx, 0, chat.images.splice(dragIdx, 1)[0]);
             dragIdx = null;
             renderImagesList(host, chat, container);
@@ -1075,14 +1088,17 @@ function renderQuotesList(host, chat, container) {
     host.querySelectorAll('.sm-cd-quote-item').forEach(el => {
         const idx = parseInt(el.dataset.idx, 10);
         el.querySelector('.sm-cd-remove')?.addEventListener('click', () => {
+            editedChats.add(chat);
             chat.quotes.splice(idx, 1);
             renderQuotesList(host, chat, container);
             updateChatRowBadge(container, chat);
         });
         el.querySelector('.sm-cd-quote-text')?.addEventListener('input', (e) => {
+            editedChats.add(chat);
             chat.quotes[idx].text = e.target.value;
         });
         el.querySelector('.sm-cd-quote-speaker')?.addEventListener('input', (e) => {
+            editedChats.add(chat);
             chat.quotes[idx].speaker = e.target.value;
         });
     });
@@ -1097,8 +1113,10 @@ function renderQuotesList(host, chat, container) {
  * full-size image). Maps imagePicker's { url, thumb } onto the chat-image shape
  * { src, thumb, caption } that the gallery list + Display expect.
  */
-async function uploadChatImage(file) {
-    const { url, thumb } = await uploadImage(file);
+async function uploadChatImage(file, chat) {
+    const { url, thumb } = await uploadImage(file, {
+        type: 'chat', title: chat.chronoLabel || prettyName(chat.file_name), role: 'gallery',
+    });
     return { src: url, thumb, caption: '' };
 }
 
@@ -1179,30 +1197,8 @@ function castMembers() {
     return { chars, groups };
 }
 
-/** Composite membership check within the draft (file + source + owner). */
-function chatInDraft(fn, ref) {
-    const source = ref.source || 'character';
-    return draft.chats.some(c => {
-        if (c.file_name !== fn || (c.source || 'character') !== source) return false;
-        return source === 'group'
-            ? (c.groupId || '') === (ref.groupId || '')
-            : (c.avatar || '') === (ref.avatar || '');
-    });
-}
-
-/** Find another storyline that already owns this chat (composite match). */
-function ownerForChat(allStorylines, fn, ref) {
-    const source = ref.source || 'character';
-    return allStorylines.find(sl => sl.id !== draft.id && (sl.chats || []).some(c => {
-        if (c.file_name !== fn || (c.source || 'character') !== source) return false;
-        return source === 'group'
-            ? (!c.groupId || !ref.groupId || c.groupId === ref.groupId)
-            : (!c.avatar || !ref.avatar || c.avatar === ref.avatar);
-    }));
-}
-
 /** Render one cast member's block of assignable chat rows. */
-function renderMemberBlock({ headerIcon, headerLabel, multi, files, allStorylines, refFor, emptyLabel }) {
+function renderMemberBlock({ headerIcon, headerLabel, multi, files, owners, selected, refFor, emptyLabel }) {
     const header = multi
         ? `<div class="sm-chat-cast-header"><i class="fa-solid ${headerIcon}"></i> ${escapeHtml(headerLabel)}</div>`
         : '';
@@ -1210,8 +1206,9 @@ function renderMemberBlock({ headerIcon, headerLabel, multi, files, allStoryline
         ? files.map(cf => {
             const fn = cf.file_name;
             const ref = refFor(fn);
-            const owner = ownerForChat(allStorylines, fn, ref);
-            const checked = chatInDraft(fn, ref);
+            const key = chatKey({ ...ref, file_name: fn });
+            const owner = owners.get(key);
+            const checked = selected.has(key);
             return `
                 <label class="sm-chat-assign-row ${owner ? 'sm-chat-owned' : ''}">
                     <input type="checkbox" class="sm-chat-assign-cb"
@@ -1240,6 +1237,8 @@ async function renderChatSection(container, ctx) {
     const host = container.querySelector('#sm-sl-chats');
     if (!host) return;
 
+    const request = Symbol();
+    host._chatRequest = request;
     const { chars, groups } = castMembers();
     if (!chars.length && !groups.length) {
         host.innerHTML = `<div class="sm-empty">Add at least one character or group above to list its chats.</div>`;
@@ -1255,19 +1254,26 @@ async function renderChatSection(container, ctx) {
     ]);
 
     const allStorylines = Object.values(await getStorylines());
+    if (!draft || !host.isConnected || host._chatRequest !== request) return;
+    const owners = new Map();
+    for (const storyline of allStorylines) {
+        if (storyline.id === draft.id) continue;
+        for (const chat of storyline.chats) owners.set(chatKey(chat, storyline), storyline);
+    }
+    const selected = new Set(draft.chats.map(chat => chatKey(chat)));
     const multi = (chars.length + groups.length) > 1;
 
     const charSections = charData.map(({ member, files }) => renderMemberBlock({
         headerIcon: 'fa-user',
         headerLabel: member.displayName || member.name,
-        multi, files, allStorylines,
+        multi, files, owners, selected,
         emptyLabel: 'No chat files found for this character.',
         refFor: () => ({ source: 'character', avatar: member.avatar, name: member.name }),
     }));
     const groupSections = groupData.map(({ member, files }) => renderMemberBlock({
         headerIcon: 'fa-users',
         headerLabel: member.name,
-        multi, files, allStorylines,
+        multi, files, owners, selected,
         emptyLabel: 'No chat files found for this group.',
         refFor: () => ({ source: 'group', groupId: member.groupId, name: member.name }),
     }));
@@ -1288,6 +1294,7 @@ function wireChatSection(host, container) {
                 name: cb.dataset.name || '',
             };
 
+            const key = chatKey({ ...ref, file_name: fn });
             if (cb.checked) {
                 // Warn if this chat belongs to another storyline (move-on-save).
                 if (cb.dataset.ownerId && getSettingWarn()) {
@@ -1296,7 +1303,8 @@ function wireChatSection(host, container) {
                         `Move it to this storyline on save?`);
                     if (!ok) { cb.checked = false; return; }
                 }
-                if (!chatInDraft(fn, ref)) {
+                if (cb.dataset.ownerId) draft.approvedOwners.set(key, cb.dataset.ownerId);
+                if (!draft.chats.some(chat => chatKey(chat) === key)) {
                     const maxOrder = draft.chats.reduce((m, c) => Math.max(m, c.chronoOrder || 0), -1);
                     draft.chats.push({
                         file_name: fn,
@@ -1311,15 +1319,9 @@ function wireChatSection(host, container) {
                     });
                 }
             } else {
-                draft.chats = draft.chats.filter(c => !(
-                    c.file_name === fn
-                    && (c.source || 'character') === ref.source
-                    && (ref.source === 'group'
-                        ? (c.groupId || '') === ref.groupId
-                        : (c.avatar || '') === ref.avatar)));
+                draft.chats = draft.chats.filter(chat => chatKey(chat) !== key);
             }
-            // Chat list changed — invalidate the cached gen availability.
-            draft._genAvailCache = null;
+            syncGenerateButton(container);
             // Chronology + Chat Details depend on draft.chats — refresh both.
             renderChronoSection(container);
             renderChatDetailsSection(container);
@@ -1361,15 +1363,22 @@ function wireEditControls(container, ctx) {
         await renderChatSection(container, ctx);
     });
 
-    container.querySelector('#sm-sl-save')?.addEventListener('click', () => saveDraft(container, ctx));
-    container.querySelector('#sm-sl-delete')?.addEventListener('click', () => deleteDraft(container, ctx));
+    container.querySelector('#sm-sl-save')?.addEventListener('click', () => runLibraryAction(container.closest('.sm-modal'), () => saveDraft(container, ctx)));
+    container.querySelector('#sm-sl-delete')?.addEventListener('click', () => runLibraryAction(container.closest('.sm-modal'), () => deleteDraft(container, ctx)));
 }
 
 // ============================================================
 // Description generation
 // ============================================================
 
-async function wireDescGen(container) {
+function syncGenerateButton(container) {
+    const button = container.querySelector('#sm-sl-desc-gen');
+    if (!button || !draft) return;
+    button.disabled = !draft.chats.length || button.dataset.busy === 'true';
+    button.title = draft.chats.length ? 'Generate a description from these chats' : 'Add chats to this storyline first';
+}
+
+function wireDescGen(container) {
     const btn = container.querySelector('#sm-sl-desc-gen');
     const status = container.querySelector('#sm-sl-desc-status');
     const textarea = container.querySelector('#sm-sl-desc');
@@ -1381,32 +1390,17 @@ async function wireDescGen(container) {
         status.className = 'sm-gen-status' + (kind ? ` sm-gen-${kind}` : '');
     };
 
-    // Cache the availability check on the draft so re-renders of the edit
-    // view (e.g. after changing a title) don't re-run expensive network
-    // calls for every chat. Invalidated when draft.chats changes (see
-    // wireChatSection where _genAvailCache is cleared).
-    if (!draft._genAvailCache) {
-        draft._genAvailCache = await canGenerateStoryline(draft);
-    }
-    const avail = draft._genAvailCache;
-    if (!avail.available) {
-        btn.disabled = true;
-        btn.title = (draft.chats || []).length
-            ? 'No chat summaries or readable messages to generate from'
-            : 'Add chats to this storyline first';
-    } else {
-        btn.disabled = false;
-        btn.title = avail.source === 'summary'
-            ? 'Generate from comprehensive chat summaries'
-            : 'Generate from sampled chat messages (no summaries found)';
-    }
+    syncGenerateButton(container);
 
     btn.addEventListener('click', async () => {
         if (btn.disabled) return;
+        const working = draft;
+        btn.dataset.busy = 'true';
         btn.disabled = true;
         setStatus('Generating…', 'busy');
         try {
-            const result = await generateStorylineDescription(draft);
+            const result = await generateStorylineDescription(working);
+            if (working !== draft) return;
             if (result.ok) {
                 textarea.value = result.text;
                 draft.description = result.text;
@@ -1424,7 +1418,8 @@ async function wireDescGen(container) {
             logError('storyline desc gen failed:', e);
             setStatus('Generation failed — see console.', 'err');
         } finally {
-            btn.disabled = false;
+            delete btn.dataset.busy;
+            syncGenerateButton(container);
         }
     });
 }
@@ -1461,45 +1456,18 @@ async function saveDraft(container, ctx) {
         darPlaylist: draft.darPlaylist,
     };
 
-    let storylineId = draft.id;
-    if (storylineId) {
-        await updateStoryline(storylineId, payload);
-    } else {
-        // Create empty-of-chats first; chats are assigned below.
-        const created = await createStoryline({ ...payload, chats: [] });
-        storylineId = created.id;
+    const added = new Map();
+    const edited = new Map();
+    const removed = new Set(draft.originalKeys);
+    for (const chat of draft.chats) {
+        const key = chatKey(chat);
+        removed.delete(key);
+        if (!draft.originalKeys.has(key)) added.set(key, chat);
+        else if (editedChats.has(chat)) edited.set(key, chat);
     }
-
-    // Reconcile chats. Remove any that were unchecked, then assign the draft set
-    // (move=true because the inline confirm already got user consent on conflicts).
-    // Keyed by a composite (source|owner|file) so same-named files from different
-    // cast members / groups are reconciled independently.
-    const chatKey = (c) => `${c.source || 'character'}|${c.source === 'group' ? (c.groupId || '') : (c.avatar || '')}|${c.file_name}`;
-    const current = (await getStoryline(storylineId))?.chats || [];
-    const draftKeys = new Set(draft.chats.map(chatKey));
-    for (const c of current) {
-        if (!draftKeys.has(chatKey(c))) {
-            await removeChatFromStoryline(c.file_name, undefined,
-                { source: c.source || 'character', avatar: c.avatar, groupId: c.groupId });
-        }
-    }
-    for (const c of draft.chats) {
-        await assignChatToStoryline(c.file_name, storylineId, {
-            source: c.source || 'character',
-            groupId: c.groupId || '',
-            character: c.character,
-            avatar: c.avatar,
-            image: c.image,
-            imageThumb: c.imageThumb,
-            blurb: c.blurb,
-            chronoOrder: c.chronoOrder,
-            chronoLabel: c.chronoLabel,
-            hasSummary: c.hasSummary,
-            images: c.images || [],
-            quotes: (c.quotes || []).filter(q => q.source === 'manual'),
-        }, true);
-    }
-
+    draft.id = await saveStorylineDraft(draft.id, payload, { removed, added, edited, approvedOwners: draft.approvedOwners });
+    draft.originalKeys = new Set(draft.chats.map(chat => chatKey(chat)));
+    await flushStore();
     exitEdit();
     render(container, ctx);
 }
@@ -1509,7 +1477,8 @@ async function deleteDraft(container, ctx) {
     const liveStoryline = await getStoryline(draft.id);
     const ebookWarning = liveStoryline?.ebook?.file ? ' Its ebook will also be permanently deleted.' : '';
     if (!confirm(`Delete storyline "${draft.title}"? Chats become unowned.${ebookWarning} This can't be undone.`)) return;
-    await deleteStoryline(draft.id);
+    if (!await deleteStoryline(draft.id) && await getStoryline(draft.id)) throw new Error('Could not delete the storyline.');
+    await flushStore();
     exitEdit();
     render(container, ctx);
 }
