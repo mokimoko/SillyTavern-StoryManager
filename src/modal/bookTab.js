@@ -14,12 +14,13 @@ import {
     getBooks, getBook, createBook, updateBook, deleteBook,
     getStorylines, assignStorylineToBook,
 } from '../storage.js';
+import { flushStore } from '../fileStore.js';
 import { renderImagePicker } from '../components/imagePicker.js';
 import { renderSTTagPicker } from '../components/stTagPicker.js';
 import {
     generateBookDescription, canGenerateBook,
 } from '../descriptionGen.js';
-import { escapeHtml, escapeAttr, logError } from '../display/util.js';
+import { escapeHtml, escapeAttr, logError, runLibraryAction } from '../display/util.js';
 
 let editingId = null;
 let draft = null;
@@ -77,8 +78,11 @@ async function renderListView(container, ctx) {
             e.stopPropagation();
             const bk = await getBook(id);
             if (confirm(`Delete book "${bk?.title || id}"? Member storylines are kept (just un-booked).`)) {
-                await deleteBook(id);
-                render(container, ctx);
+                await runLibraryAction(container.closest('.sm-modal'), async () => {
+                    await deleteBook(id);
+                    await flushStore();
+                    await render(container, ctx);
+                });
             }
         });
     });
@@ -219,6 +223,7 @@ function mountCover(container) {
         host,
         { url: draft.coverImage, thumb: draft.coverThumb },
         (v) => { draft.coverImage = v.url; draft.coverThumb = v.thumb; },
+        () => ({ type: 'book', title: draft.title, role: 'cover' }),
     );
 }
 
@@ -380,8 +385,8 @@ function wireEditControls(container, ctx) {
         draft.description = e.target.value;
     });
     wireDescGen(container);
-    container.querySelector('#sm-bk-save')?.addEventListener('click', () => saveDraft(container, ctx));
-    container.querySelector('#sm-bk-delete')?.addEventListener('click', () => deleteDraft(container, ctx));
+    container.querySelector('#sm-bk-save')?.addEventListener('click', () => runLibraryAction(container.closest('.sm-modal'), () => saveDraft(container, ctx)));
+    container.querySelector('#sm-bk-delete')?.addEventListener('click', () => runLibraryAction(container.closest('.sm-modal'), () => deleteDraft(container, ctx)));
 }
 
 // ============================================================
@@ -469,6 +474,7 @@ async function saveDraft(container, ctx) {
     } else {
         const created = await createBook({ ...payload, storylineIds: [] });
         bookId = created.id;
+        draft.id = bookId;
     }
 
     // Reconcile membership. Detach storylines removed from the draft, attach the
@@ -486,6 +492,7 @@ async function saveDraft(container, ctx) {
     }
     // assignStorylineToBook appends; enforce the exact curated order explicitly.
     await updateBook(bookId, { storylineIds: [...draft.storylineIds] });
+    await flushStore();
 
     exitEdit();
     render(container, ctx);
@@ -495,6 +502,7 @@ async function deleteDraft(container, ctx) {
     if (!draft?.id) return;
     if (!confirm(`Delete book "${draft.title}"? Member storylines are kept (just un-booked).`)) return;
     await deleteBook(draft.id);
+    await flushStore();
     exitEdit();
     render(container, ctx);
 }

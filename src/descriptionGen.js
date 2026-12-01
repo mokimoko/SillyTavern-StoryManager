@@ -21,8 +21,7 @@
  */
 import {
     getSummaryForChat,
-    getChatMessages,
-    getGroupChatMessages,
+    readChatMessages,
     generateText,
     hasSummarizer,
 } from './stContext.js';
@@ -57,19 +56,18 @@ const MSG_CHAR_CAP = 600;
  * falls back to a head/tail message sample. Returns '' if nothing usable.
  * @returns {Promise<{text: string, source: 'summary'|'messages'|'none'}>}
  */
-async function gatherChatContext(chatEntry) {
+async function gatherChatContext(chatEntry, storyline) {
     const fileName = chatEntry?.file_name;
     if (!fileName) return { text: '', source: 'none' };
 
     // 1. Comprehensive summary.
-    const summary = await getSummaryForChat(fileName);
+    const summary = await getSummaryForChat(chatEntry.source === 'group'
+        ? chatEntry : { ...chatEntry, avatar: chatEntry.avatar || storyline?.character?.avatar });
     const summaryText = summary?.text?.trim();
     if (summaryText) return { text: summaryText, source: 'summary' };
 
     // 2. Fallback: sample raw messages (source-aware: character vs group chat).
-    const messages = chatEntry.source === 'group'
-        ? await getGroupChatMessages(fileName)
-        : await getChatMessages(chatEntry.avatar, fileName);
+    const messages = await readChatMessages(chatEntry, storyline);
     if (!messages.length) return { text: '', source: 'none' };
 
     const head = messages.slice(0, SAMPLE_HEAD);
@@ -100,7 +98,7 @@ async function gatherStorylineContext(storyline) {
     let usedMessages = false;
 
     for (const chat of chats) {
-        const { text, source } = await gatherChatContext(chat);
+        const { text, source } = await gatherChatContext(chat, storyline);
         if (!text) continue;
         if (source === 'summary') usedSummaries = true;
         if (source === 'messages') usedMessages = true;
@@ -183,31 +181,6 @@ function buildBookPrompt(book, descriptions) {
 // ============================================================
 
 /**
- * Can we generate a description for this storyline? Cheapest-first:
- *   - If Summarizer is present and ANY chat has a summary → yes (summary path).
- *   - Else if ANY chat has at least one readable message → yes (fallback path).
- *   - Else no.
- * @returns {Promise<{available: boolean, source: 'summary'|'messages'|'none'}>}
- */
-export async function canGenerateStoryline(storyline) {
-    const chats = storyline?.chats || [];
-    if (!chats.length) return { available: false, source: 'none' };
-
-    if (hasSummarizer()) {
-        for (const chat of chats) {
-            const s = await getSummaryForChat(chat.file_name);
-            if (s?.text?.trim()) return { available: true, source: 'summary' };
-        }
-    }
-    // Fallback feasibility: any chat with messages.
-    for (const chat of chats) {
-        const msgs = await getChatMessages(chat.avatar, chat.file_name);
-        if (msgs.length) return { available: true, source: 'messages' };
-    }
-    return { available: false, source: 'none' };
-}
-
-/**
  * Can we generate a description for this book?
  * Only if at least one member storyline has a non-empty description.
  */
@@ -282,7 +255,7 @@ export async function generateBookDescription(book, memberStorylines = []) {
 export async function generateChatBlurb(storyline, chatEntry) {
     if (!chatEntry?.file_name) return { ok: false, reason: 'No chat selected.' };
 
-    const { text: ctx, source } = await gatherChatContext(chatEntry);
+    const { text: ctx, source } = await gatherChatContext(chatEntry, storyline);
     if (!ctx) return { ok: false, reason: 'No summary or readable messages for this chat.' };
 
     const charName = storyline?.character?.displayName

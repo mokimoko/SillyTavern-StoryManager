@@ -26,7 +26,8 @@
 import { coverBg, escapeHtml, escapeAttr, prettyChatName, coverImage, migrateChatCover, logWarn } from './util.js';
 import { extension_settings } from '../../../../../extensions.js';
 import { openChatDetail } from './chatDetailModal.js';
-import { normalizeChatKey, sumWordsForChats } from '../storage.js';
+import { chatKey, chatDisplayName, uniqueChatKeys } from '../chatIdentity.js';
+import { sumWordsForChats } from '../storage.js';
 
 // ============================================================
 // Dynamic Audio Redux bridge
@@ -148,6 +149,7 @@ export function renderStorylinePage(host, { storyline, onBack, onOpenChat, onRea
         ? `<div class="sm-page-timespan">${escapeHtml(sl.timespan.label)}</div>`
         : '';
 
+    const keys = uniqueChatKeys(chats);
     const chatsHtml = chats.length
         ? chats.map((c, i) => {
             // Idempotent seed of images[] from the legacy single image, then
@@ -167,7 +169,7 @@ export function renderStorylinePage(host, { storyline, onBack, onOpenChat, onRea
                 : '';
             // Per-chat word count (cached). Sits beneath the date, or takes the
             // date's slot when no chronoLabel is assigned. Hidden if uncached.
-            const wc = wordCounts[normalizeChatKey(c.file_name)] || 0;
+            const wc = wordCounts[chatKey(c)] || 0;
             const wcLine = wc > 0
                 ? `<div class="sm-page-chat-wordcount" title="Words in this chat"><i class="fa-solid fa-book-open"></i> ${wc.toLocaleString()}</div>`
                 : '';
@@ -176,7 +178,7 @@ export function renderStorylinePage(host, { storyline, onBack, onOpenChat, onRea
                 : '';
             // Dot + click popup only when the chat actually has details
             // (summary / quotes / images). Blurb alone does not qualify.
-            const hasDetails = chatHasDetails(c, summaryPresence[c.file_name]);
+            const hasDetails = chatHasDetails(c, summaryPresence[chatKey(c)]);
             const dotHtml = hasDetails
                 ? `<span class="sm-chat-has-details" title="Has summary, quotes, or images"></span>`
                 : '';
@@ -186,7 +188,7 @@ export function renderStorylinePage(host, { storyline, onBack, onOpenChat, onRea
                         <div class="sm-page-chat-order">${order}</div>
                         ${thumb}
                         <div class="sm-page-chat-body">
-                            <div class="sm-page-chat-name"><span class="sm-page-chat-name-text">${escapeHtml(prettyChatName(c.file_name))}</span>${dotHtml}</div>
+                            <div class="sm-page-chat-name"><span class="sm-page-chat-name-text">${escapeHtml(chatDisplayName(c, keys, prettyChatName(c.file_name)))}</span>${dotHtml}</div>
                             ${blurbHtml}
                         </div>
                         ${chrono}

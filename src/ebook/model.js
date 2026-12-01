@@ -117,6 +117,7 @@ export function normalizeEbookDocument(value, storyline = null) {
     const sources = Array.isArray(source.sources)
         ? source.sources.map(item => ({
             fileName: String(item?.fileName || ''),
+            ...(item?.chatKey ? { chatKey: String(item.chatKey) } : {}),
             importedAt: Number(item?.importedAt) || 0,
             hash: String(item?.hash || ''),
             messageCount: Math.max(0, Number(item?.messageCount) || 0),

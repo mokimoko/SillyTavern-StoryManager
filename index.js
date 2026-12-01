@@ -10,6 +10,7 @@
  * Management UI (Phase 2) and the Display (Phase 4) arrive later.
  */
 import { initFileStore } from './src/fileStore.js';
+import { initSummarizerBridge } from './src/summarizerBridge.js';
 import { initWordCountCapture } from './src/wordCountCapture.js';
 import { initSettings, getSetting, isEnabled } from './src/settings.js';
 import {
@@ -30,7 +31,7 @@ import { openSidebar, closeSidebar } from './src/sidebar/index.js';
 import { log, logWarn } from './src/display/util.js';
 
 const EXTENSION_DIR = 'SillyTavern-StoryManager';
-const EXTENSION_VERSION = '0.1.3';
+const EXTENSION_VERSION = '0.1.5';
 let initialized = false;
 
 // ============================================================
@@ -232,9 +233,15 @@ jQuery(async () => {
     if (initialized) return;
 
     initFileStore();
+    initSummarizerBridge();
     initWordCountCapture();
     initSettings();
-    await initStorage();   // migrate legacy storylines to primary + participants
+    try {
+        await initStorage();
+    } catch (error) {
+        logWarn('Library load failed:', error);
+        globalThis.toastr?.error('Library could not be loaded. Reopen Story Manager to retry.', 'Story Manager');
+    }
 
     loadStylesheets();
     setupInputButton();

@@ -129,3 +129,18 @@ export function migrateChatCover(chat) {
     }
     return chat;
 }
+
+/** Keep an explicit write single-flight and report failures in its editing surface. */
+export async function runLibraryAction(surface, action) {
+    if (surface.inert) return;
+    surface.inert = true;
+    try {
+        await action();
+    } catch (error) {
+        logError('Library action failed:', error);
+        if (globalThis.toastr) globalThis.toastr.error(error.message, 'Story Manager');
+        else window.alert(error.message);
+    } finally {
+        surface.inert = false;
+    }
+}

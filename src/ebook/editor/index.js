@@ -20,6 +20,8 @@ let documentState = null;
 let activeView = { type: 'raw', id: null };
 let existedAtOpen = false;
 let dirty = false;
+let saving = false;
+let editRevision = 0;
 let returnTarget = { type: 'management' };
 let draftTimer = null;
 let draftIdleHandle = null;
@@ -34,6 +36,7 @@ const chapterActions = createChapterActions({
 });
 
 export async function openEbookEditor(storylineId, options = {}) {
+    if (saving) return false;
     const nextStoryline = await getStoryline(storylineId);
     if (!nextStoryline) {
         notify('That storyline could not be found.', 'error');
@@ -233,6 +236,7 @@ function renderWorkspace() {
 
 function markDirty() {
     if (!documentState) return;
+    editRevision++;
     documentState.updatedAt = Date.now();
     dirty = true;
     updateDirtyIndicator();
@@ -262,16 +266,26 @@ function cancelScheduledDraftSave() {
 }
 
 async function saveAndReturn() {
-    if (!documentState) return;
+    if (!documentState || saving) return;
+    const root = document.getElementById(EDITOR_ID);
+    const revision = editRevision;
+    saving = true;
+    root.inert = true;
     const button = document.getElementById('sm-eb-save');
     button.disabled = true;
     button.classList.add('sm-eb-button-busy');
     try {
-        documentState = await saveEbook(documentState);
+        await saveEbook(documentState);
         existedAtOpen = true;
-        dirty = false;
         cancelScheduledDraftSave();
         await deleteRecoveryDraft(documentState.storylineId);
+        // An already-running import or edit callback can finish during upload.
+        if (editRevision !== revision) {
+            await saveRecoveryDraft(documentState);
+            notify('Earlier edits saved. Save again to include your latest changes.', 'info');
+            return;
+        }
+        dirty = false;
         notify('Ebook saved.', 'success');
         const origin = captureReturnContext();
         closeEbookEditor();
@@ -280,12 +294,15 @@ async function saveAndReturn() {
         logError('Failed to save ebook:', error);
         notify(error.message || 'The ebook could not be saved.', 'error');
     } finally {
+        saving = false;
+        root.inert = false;
         button.disabled = false;
         button.classList.remove('sm-eb-button-busy');
     }
 }
 
 async function discardAndReturn() {
+    if (saving) return;
     if (dirty) {
         const choice = await showChoiceDialog({
             title: 'Discard your changes?',
@@ -304,6 +321,7 @@ async function discardAndReturn() {
 }
 
 async function requestClose() {
+    if (saving) return;
     if (!dirty) {
         const origin = captureReturnContext();
         closeEbookEditor();
@@ -329,6 +347,7 @@ async function requestClose() {
 }
 
 async function deleteCurrentEbook() {
+    if (saving) return;
     if (!existedAtOpen) return;
     const choice = await showChoiceDialog({
         title: 'Delete this ebook?',

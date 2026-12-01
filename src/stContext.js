@@ -19,6 +19,8 @@ import { getRequestHeaders } from '../../../../../script.js';
 import { getContext } from '../../../../extensions.js';
 import { tags as stTagList, tag_map as stTagMap } from '../../../../tags.js';
 import { logWarn, logError } from './display/util.js';
+import { bareFilename } from './chatIdentity.js';
+import { getComprehensiveSummary } from './summarizerBridge.js';
 
 // ============================================================
 // Current character / chat metadata
@@ -31,8 +33,12 @@ import { logWarn, logError } from './display/util.js';
  */
 export function buildCharacterIdentity(character, allCharacters) {
     if (!character) return { name: '', avatar: '', displayName: '' };
-    const sameName = (allCharacters || []).filter(c => c.name === character.name);
-    const displayName = sameName.length > 1
+    const duplicate = (allCharacters || []).some(c => c !== character && c?.name === character.name);
+    return formatCharacterIdentity(character, duplicate);
+}
+
+function formatCharacterIdentity(character, duplicate) {
+    const displayName = duplicate
         ? `${character.name} (${character.avatar})`
         : character.name;
     return { name: character.name, avatar: character.avatar, displayName };
@@ -59,9 +65,13 @@ export function isGroupChat() {
 /** All loaded characters as identity objects. */
 export function getAllCharacters() {
     const context = getContext();
-    return (context.characters || [])
-        .filter(c => c.avatar && c.name)
-        .map(c => buildCharacterIdentity(c, context.characters));
+    const characters = context.characters || [];
+    const frequencies = new Map();
+    for (const card of characters) {
+        if (card?.name) frequencies.set(card.name, (frequencies.get(card.name) || 0) + 1);
+    }
+    return characters.filter(card => card?.avatar && card.name)
+        .map(card => formatCharacterIdentity(card, frequencies.get(card.name) > 1));
 }
 
 // ============================================================
@@ -156,53 +166,24 @@ export async function getGroupChatMessages(chatId) {
     }
 }
 
-/**
- * Open a specific group chat. Group opening differs from characters: we select
- * the group (openGroupById) and, when a specific chat is requested that isn't
- * the group's active one, switch to it via the group chat open path.
- *
- * ST API names here are feature-detected because they vary/aren't guaranteed on
- * the context object across versions. If only the group can be opened (not the
- * exact chat), we still open the group and warn rather than failing silently.
- * @param {string} groupId
- * @param {string} chatId - group chat file id (without extension preferred)
- * @returns {Promise<boolean>} true if an open was attempted
- */
 export async function openGroupChat(groupId, chatId) {
+    const group = findGroup(groupId);
+    const requested = bareFilename(chatId);
+    const file = group?.chats?.find(id => bareFilename(id) === requested);
+    if (!group || (requested && !file)) return false;
+
+    if (String(getContext().groupId) !== String(group.id)) {
+        const select = getContext().openGroupById
+            || (await import('../../../../group-chats.js')).openGroupById;
+        if (!select) return false;
+        await select(group.id);
+    }
     const context = getContext();
-    if (!groupId) return false;
-    const bare = chatId ? String(chatId).replace(/\.jsonl$/i, '') : '';
-
-    // Preferred: a direct "open this group's specific chat" call if exposed.
-    if (typeof context.openGroupChat === 'function' && bare) {
-        try { await context.openGroupChat(groupId, bare); return true; }
-        catch (e) { logWarn('context.openGroupChat failed, falling back:', e?.message); }
-    }
-
-    // Select the group (loads its active chat).
-    if (typeof context.openGroupById === 'function') {
-        try {
-            await context.openGroupById(groupId);
-            // If a different chat was requested, try to switch to it.
-            const group = findGroup(groupId);
-            const active = group?.chat_id ? String(group.chat_id).replace(/\.jsonl$/i, '') : '';
-            if (bare && active && bare !== active) {
-                if (typeof context.openGroupChat === 'function') {
-                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-                    try { await context.openGroupChat(groupId, bare); }
-                    catch { logWarn('Opened group but could not switch to chat', bare); }
-                } else {
-                    logWarn('Opened group; specific-chat switch API unavailable for', bare);
-                }
-            }
-            return true;
-        } catch (e) {
-            logError('openGroupById failed:', e);
-        }
-    }
-
-    logWarn('No available method to open group chat', groupId, bare);
-    return false;
+    if (String(context.groupId) !== String(group.id)) return false;
+    if (!requested || bareFilename(context.chatId) === requested) return true;
+    if (typeof context.openGroupChat !== 'function') return false;
+    await context.openGroupChat(group.id, file);
+    return String(getContext().groupId) === String(group.id) && bareFilename(getContext().chatId) === requested;
 }
 
 // ============================================================
@@ -318,59 +299,38 @@ export async function openChat(fileName) {
     throw new Error('No available method to open chat');
 }
 
-/**
- * Open a chat that may belong to a DIFFERENT character than the one currently
- * selected. The Display lists chats across all storylines/characters, so this
- * is the entry point its chat rows use.
- *
- * Strategy (confirmed against script.js):
- *   - selectCharacterById(id) takes the NUMERIC index into context.characters,
- *     not the avatar. We resolve the avatar → index first.
- *   - If the chat already belongs to the active character, skip the select and
- *     just openChat() (avoids clearing/reloading the current chat needlessly).
- *   - After selecting a different character we yield a frame so ST can settle
- *     before opening the specific chat file.
- *
- * @param {string} avatar - owning character's .png filename
- * @param {string} fileName - chat file name (with or without .jsonl)
- * @returns {Promise<boolean>} true if an open was attempted
- */
 export async function openChatForCharacter(avatar, fileName) {
+    const bare = bareFilename(fileName);
+    if (!avatar || !bare) return false;
     const context = getContext();
-    if (!fileName) return false;
-
-    // Already on the right character? Just open the chat.
-    const current = getCurrentCharacter();
-    if (avatar && current && current.avatar === avatar) {
-        await openChat(fileName);
-        return true;
+    const id = context.characters?.findIndex(card => card?.avatar === avatar);
+    if (id == null || id === -1) return false;
+    // Opening a missing filename in ST can create a new chat.
+    const files = await getChatsForCharacter(avatar, { simple: true });
+    if (!files.some(file => bareFilename(file.file_name) === bare)) return false;
+    const ownsSelection = () => {
+        const current = getContext();
+        return !current.groupId && current.characters?.[current.characterId]?.avatar === avatar;
+    };
+    if (!ownsSelection()) {
+        if (!context.selectCharacterById) return false;
+        await context.selectCharacterById(id);
+        if (!ownsSelection()) return false;
     }
+    if (bareFilename(getContext().chatId) !== bare) await openChat(bare);
+    return ownsSelection() && bareFilename(getContext().chatId) === bare;
+}
 
-    // Resolve avatar → character index.
-    if (avatar && Array.isArray(context.characters)) {
-        const id = context.characters.findIndex(c => c?.avatar === avatar);
-        if (id !== -1 && typeof context.selectCharacterById === 'function') {
-            await context.selectCharacterById(id);
-            // Let ST finish swapping characters before opening the chat file.
-            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-            await openChat(fileName);
-            return true;
-        }
-    }
-
-    // Fallback: try a plain open against whatever's selected (best effort).
-    await openChat(fileName);
-    return true;
+export function readChatMessages(chat, storyline) {
+    return chat.source === 'group'
+        ? getGroupChatMessages(chat.file_name)
+        : getChatMessages(chat.avatar || storyline?.character?.avatar, chat.file_name);
 }
 
 /**
  * Open a stored chat entry regardless of its source (character or group).
  * This is the single entry point the Display / sidebar should use so callers
  * never branch on source themselves.
- *
- * - source 'character' → existing openChatForCharacter path.
- * - source 'group'     → group open path (implemented in Step 4; until then it
- *   logs and returns false rather than silently doing nothing wrong).
  *
  * @param {{source?:string, avatar?:string, groupId?:string, file_name:string}} entry
  * @returns {Promise<boolean>} true if an open was attempted
@@ -397,15 +357,7 @@ export function hasSummarizer() {
  * @returns {Promise<object|null>}
  */
 export async function getSummaryForChat(fileName) {
-    if (!hasSummarizer() || typeof window.Summarizer.getSummary !== 'function') {
-        return null;
-    }
-    try {
-        return await window.Summarizer.getSummary(fileName);
-    } catch (e) {
-        logError('getSummaryForChat failed:', e);
-        return null;
-    }
+    return getComprehensiveSummary(fileName);
 }
 
 /** Quick boolean: does a comprehensive summary exist for this chat? */
