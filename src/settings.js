@@ -16,6 +16,7 @@ const DEFAULT_SETTINGS = {
     // Description generation
     connectionProfile: '',      // profile name for genned descriptions
     genLength: 'medium',        // short | medium | long
+    ebookEditor: { profileId: '', basePrompt: '', prompts: [] },
     // UI
     entryPoint: 'display',      // 'display' (open straight to gallery) | 'modal'
     sidebarPinned: false,

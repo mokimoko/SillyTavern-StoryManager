@@ -15,6 +15,7 @@
  *       chat dir doesn't exist, and [] if it exists but is empty.
  *       Callers MUST treat a non-array result as "no chats".
  */
+import { isModelOnlyRef, modelOnlyProfiles, modelOnlyRequestService } from './modelOnlyConnections.js';
 import { getRequestHeaders } from '../../../../../script.js';
 import { getContext } from '../../../../extensions.js';
 import { tags as stTagList, tag_map as stTagMap } from '../../../../tags.js';
@@ -407,6 +408,14 @@ export async function generateText(prompt, opts = {}) {
     const profileName = opts.profileName || '';
     const responseLength = opts.responseLength || 2048;
 
+    if (isModelOnlyRef(profileName)) {
+        const service = modelOnlyRequestService(context, profileName);
+        const response = await service.sendRequest(profileName, [{ role: 'user', content: prompt }], responseLength, { includePreset: false });
+        const text = typeof response === 'string' ? response : response?.content;
+        if (!text?.trim()) throw new Error('The selected Model Only connection returned an empty response.');
+        return text.trim();
+    }
+
     // ── Preferred: CMRS, when a profile is selected and resolvable ──
     if (profileName) {
         const CMRS = context?.ConnectionManagerRequestService;
@@ -452,6 +461,27 @@ export async function generateText(prompt, opts = {}) {
     }
 
     return '';
+}
+
+export function getEditorProfiles() {
+    const context = getContext();
+    const profiles = context?.extensionSettings?.connectionManager?.profiles ?? [];
+    return [...profiles.filter(profile => profile?.id && profile.name), ...modelOnlyProfiles(context)];
+}
+
+export async function requestChapterRevision(profileId, messages, signal) {
+    const context = getContext();
+    const modelOnly = isModelOnlyRef(profileId);
+    const service = modelOnly ? modelOnlyRequestService(context, profileId) : context?.ConnectionManagerRequestService;
+    if (!service?.sendRequest || (!modelOnly && !getEditorProfiles().some(profile => profile.id === profileId))) {
+        throw new Error('Choose an available connection profile in Editor settings.');
+    }
+    // Give a full chapter room to return, including Markdown and dialogue.
+    const maxTokens = Math.max(1024, Math.ceil(messages.at(-1).content.length / 2));
+    const response = await service.sendRequest(profileId, messages, maxTokens, modelOnly ? { signal, includePreset: false } : { signal });
+    const text = typeof response === 'string' ? response : response?.content ?? response?.choices?.[0]?.message?.content;
+    if (typeof text !== 'string' || !text.trim()) throw new Error('The Editor returned an empty revision. Try again or check the connection profile.');
+    return text.trim();
 }
 
 // ============================================================

@@ -45,6 +45,8 @@ Each storyline can have one optional ebook edition built from the roleplay you a
 - Import any assigned chats into **Raws** in storyline order. System messages are excluded by default and can be included explicitly from the import menu.
 - Keep or remove speaker names, and remove selected XML wrappers or whole XML blocks.
 - Edit in Markdown, insert storyline images, and move selected text into named, reorderable chapters.
+- Open the gear in the studio header to choose the Editor’s connection profile, edit its base instructions, and manage reusable writing prompts.
+- Use the feather beside a chapter title to **Smooth** the prose or **Overhaul** the chapter. Choose the current chapter or its first submitted original, review the result, and apply it when ready. **Save ebook** keeps the original and current text. Suggestions are temporary, and the reader and EPUB use the current text.
 - Choose a light or dark reader with its own remembered accent palette, chapter-heading and drop-cap designs, page numbering, a title page with optional author and custom edition line, and an optional epigraph.
 - Save explicitly to a separate per-storyline JSON file. Unsaved work also receives a local recovery draft in case the editor is interrupted.
 

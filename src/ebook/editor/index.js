@@ -10,6 +10,7 @@ import { createChapterActions } from './chapterActions.js';
 import { renderStylePanel } from './stylePanel.js';
 import { renderTextEditor, resetTextEditorSession } from './textEditor.js';
 import { renderEditorNavigation } from './navigation.js';
+import { openEditorSettings } from './editorSettings.js';
 
 const EDITOR_ID = 'sm-ebook-editor';
 const DRAFT_DELAY = 1200;
@@ -96,6 +97,7 @@ export function closeEbookEditor() {
     resetTextEditorSession();
     const root = document.getElementById(EDITOR_ID);
     root?.classList.remove('sm-eb-visible');
+    root?.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
     root?.setAttribute('aria-hidden', 'true');
     root?.querySelector('#sm-eb-editor-nav')?.replaceChildren();
     root?.querySelector('#sm-eb-editor-workspace')?.replaceChildren();
@@ -129,14 +131,11 @@ function ensureDOM() {
             </div>
             <div class="sm-eb-editor-state" id="sm-eb-editor-state"></div>
             <div class="sm-eb-editor-actions">
-                <button type="button" class="sm-eb-action-danger" id="sm-eb-delete" hidden>
-                    <i class="fa-solid fa-trash"></i><span>Delete Ebook</span>
-                </button>
-                <button type="button" id="sm-eb-discard"><i class="fa-solid fa-rotate-left"></i><span>Discard</span></button>
-                <button type="button" class="sm-eb-action-save" id="sm-eb-save">
-                    <i class="fa-solid fa-bookmark"></i><span>Create Ebook</span>
-                </button>
-                <button type="button" class="sm-eb-action-close" id="sm-eb-close" title="Close editor">×</button>
+                <button type="button" class="sm-eb-action-danger" id="sm-eb-delete" title="Delete ebook" aria-label="Delete ebook" hidden><i class="fa-solid fa-trash"></i></button>
+                <button type="button" id="sm-eb-discard" title="Discard changes" aria-label="Discard changes"><i class="fa-solid fa-rotate-left"></i></button>
+                <button type="button" id="sm-eb-settings" title="Editor settings" aria-label="Editor settings"><i class="fa-solid fa-gear"></i></button>
+                <button type="button" class="sm-eb-action-save" id="sm-eb-save" title="Create ebook" aria-label="Create ebook"><i class="fa-solid fa-bookmark"></i></button>
+                <button type="button" class="sm-eb-action-close" id="sm-eb-close" title="Close editor" aria-label="Close editor"><i class="fa-solid fa-xmark"></i></button>
             </div>
         </header>
         <div class="sm-eb-editor-body">
@@ -146,11 +145,12 @@ function ensureDOM() {
     document.body.appendChild(root);
 
     root.querySelector('#sm-eb-save').addEventListener('click', saveAndReturn);
+    root.querySelector('#sm-eb-settings').addEventListener('click', openEditorSettings);
     root.querySelector('#sm-eb-discard').addEventListener('click', discardAndReturn);
     root.querySelector('#sm-eb-close').addEventListener('click', requestClose);
     root.querySelector('#sm-eb-delete').addEventListener('click', deleteCurrentEbook);
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && isOpen && !document.querySelector('.sm-eb-dialog-overlay')) {
+        if (event.key === 'Escape' && isOpen && !document.querySelector('.sm-eb-dialog-overlay, .sm-eb-editor-dialog[open]')) {
             event.preventDefault();
             requestClose();
         }
@@ -165,8 +165,9 @@ function renderEditor() {
     if (!storyline || !documentState) return;
     const title = document.getElementById('sm-eb-editor-title');
     if (title) title.textContent = storyline.title || 'Untitled Storyline';
-    const saveLabel = document.querySelector('#sm-eb-save span');
-    if (saveLabel) saveLabel.textContent = existedAtOpen ? 'Save Ebook' : 'Create Ebook';
+    const saveButton = document.getElementById('sm-eb-save');
+    saveButton.title = existedAtOpen ? 'Save ebook' : 'Create ebook';
+    saveButton.setAttribute('aria-label', saveButton.title);
     const deleteButton = document.getElementById('sm-eb-delete');
     if (deleteButton) deleteButton.hidden = !existedAtOpen;
     updateDirtyIndicator();
@@ -231,6 +232,7 @@ function renderWorkspace() {
             renderNavigation();
         },
         onCreateChapter: chapterActions.createFromEditor,
+        onChapterApplied: renderNavigation,
     });
 }
 

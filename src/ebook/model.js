@@ -112,6 +112,7 @@ export function normalizeEbookDocument(value, storyline = null) {
             id: String(chapter?.id || makeId('chapter')),
             title: String(chapter?.title || `Chapter ${index + 1}`).trim() || `Chapter ${index + 1}`,
             content: typeof chapter?.content === 'string' ? chapter.content : '',
+            ...(typeof chapter?.originalContent === 'string' ? { originalContent: chapter.originalContent } : {}),
         }))
         : [];
     const sources = Array.isArray(source.sources)
@@ -146,6 +147,10 @@ export function normalizeEbookDocument(value, storyline = null) {
         rawText: typeof source.rawText === 'string' ? source.rawText : '',
         sources,
         chapters,
+        ...(source.editor ? { editor: {
+            mode: source.editor.mode === 'overhaul' ? 'overhaul' : 'smooth',
+            promptId: typeof source.editor.promptId === 'string' ? source.editor.promptId : '',
+        } } : {}),
         assets,
         style: {
             ...DEFAULT_EBOOK_STYLE,

@@ -8,6 +8,7 @@ import {
 } from '../markdown.js';
 import { notify } from '../ui.js';
 import { canRestoreMove, createMoveUndoSnapshot } from './moveUndo.js';
+import { openChapterEditor } from './chapterEditor.js';
 import {
     closeEditorMenus,
     openChatImporter,
@@ -38,7 +39,9 @@ export function renderTextEditor(host, options) {
             <div class="sm-eb-workspace-intro sm-eb-text-intro">
                 <div>
                     <span class="sm-eb-workspace-eyebrow">${isRaw ? 'Source room' : 'Manuscript chapter'}</span>
-                    <h2>${escapeHtml(isRaw ? 'Raws' : chapter.title)}</h2>
+                    <div class="sm-eb-title-row"><h2>${escapeHtml(isRaw ? 'Raws' : chapter.title)}</h2>
+                        ${isRaw ? '' : '<button type="button" data-edit-chapter title="Send to Editor" aria-label="Send to Editor"><i class="fa-solid fa-feather-pointed"></i></button>'}
+                    </div>
                     <p>${isRaw
                         ? 'Import chats, clean the text, and move finished selections into chapters.'
                         : 'Edit the chapter directly in Markdown. New assignments from Raws append here.'}</p>
@@ -48,9 +51,9 @@ export function renderTextEditor(host, options) {
             <div class="sm-eb-toolbar" id="sm-eb-toolbar">
                 ${isRaw ? `
                     <div class="sm-eb-tool-group sm-eb-tool-source">
-                        <button type="button" data-tool="import" title="Add chats to Raws"><i class="fa-solid fa-file-import"></i><span>Add chats</span></button>
-                        <button type="button" data-tool="names" title="Remove known speaker labels"><i class="fa-solid fa-user-minus"></i><span>Names</span></button>
-                        <button type="button" data-tool="xml" title="Remove XML wrappers or blocks"><i class="fa-solid fa-code"></i><span>XML</span></button>
+                        <button type="button" data-tool="import" title="Add chats to Raws" aria-label="Add chats to Raws"><i class="fa-solid fa-file-import"></i></button>
+                        <button type="button" data-tool="names" title="Remove known speaker labels" aria-label="Remove known speaker labels"><i class="fa-solid fa-user-minus"></i></button>
+                        <button type="button" data-tool="xml" title="Remove XML wrappers or blocks" aria-label="Remove XML wrappers or blocks"><i class="fa-solid fa-code"></i></button>
                     </div>` : ''}
                 <div class="sm-eb-tool-group sm-eb-tool-markdown">
                     <button type="button" data-md="bold" title="Bold (Ctrl+B)"><i class="fa-solid fa-bold"></i></button>
@@ -65,8 +68,8 @@ export function renderTextEditor(host, options) {
                 ${isRaw ? `
                     <div class="sm-eb-tool-group sm-eb-tool-assign">
                         <button type="button" data-tool="undo-move" title="Undo the last chapter assignment" ${moveUndo ? '' : 'hidden'}><i class="fa-solid fa-rotate-left"></i></button>
-                        <button type="button" class="sm-eb-assign-button" data-tool="assign" disabled>
-                            <i class="fa-solid fa-arrow-right-long"></i><span>Assign to Chapter</span>
+                        <button type="button" class="sm-eb-assign-button" data-tool="assign" title="Assign selection to chapter" aria-label="Assign selection to chapter" disabled>
+                            <i class="fa-solid fa-arrow-right-long"></i>
                         </button>
                     </div>` : ''}
             </div>
@@ -82,6 +85,10 @@ export function renderTextEditor(host, options) {
     const applyText = (next, selectionStart = null, selectionEnd = null) => {
         replaceTextarea(textarea, next, options, host, selectionStart, selectionEnd);
     };
+    host.querySelector('[data-edit-chapter]')?.addEventListener('click', () => openChapterEditor({
+        chapter, book: document, onChange: options.onChange,
+        onApply: next => { applyText(next); options.onChapterApplied(); },
+    }));
     textarea.addEventListener('input', () => {
         setDocumentText(options, textarea.value);
         refreshMoveUndo(options, host);

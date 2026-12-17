@@ -4,6 +4,13 @@ Earlier releases were not recorded here.
 
 ## Unreleased
 
+## 0.1.6 — 2026-12-17
+
+- Ebook Studio’s chapter Editor offers Smooth and Overhaul passes, a dedicated model connection, and reusable writing prompts. Review and edit the suggested revision before applying it. Saved chapters retain the original text and the current manuscript.
+- Chapter review shows the source and editable revision side by side. On narrow screens, the editor stacks the two panes.
+- The Ebook Studio header uses compact icon buttons and includes a shortcut to Editor settings.
+- Choose a TauriTavern Model Only connection for generated descriptions or chapter revisions.
+
 ## 0.1.5 — 2026-12-01
 
 ### Save reliability

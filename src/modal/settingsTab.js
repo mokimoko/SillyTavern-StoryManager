@@ -13,6 +13,7 @@
  *
  * Export: render(container, ctx)
  */
+import { appendModelOnlyOptions } from '../modelOnlyConnections.js';
 import { getSetting, setSetting } from '../settings.js';
 import { getContext } from '../../../../../extensions.js';
 
@@ -119,11 +120,11 @@ function wire(container) {
 async function populateConnectionProfiles(container) {
     const select = container.querySelector('#sm-set-profile');
     if (!select) return;
+    const ctx = getContext();
+    const current = getSetting('connectionProfile');
     try {
-        const ctx = getContext();
         const result = await ctx.executeSlashCommandsWithOptions('/profile-list');
         const profiles = JSON.parse(result.pipe);
-        const current = getSetting('connectionProfile');
         profiles.forEach(name => {
             const opt = document.createElement('option');
             opt.value = name; opt.textContent = name;
@@ -131,4 +132,5 @@ async function populateConnectionProfiles(container) {
             select.appendChild(opt);
         });
     } catch { /* profiles not available */ }
+    appendModelOnlyOptions(select, ctx, current);
 }
